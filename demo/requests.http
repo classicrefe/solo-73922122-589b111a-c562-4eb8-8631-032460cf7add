@@ -174,3 +174,107 @@ GET {{baseUrl}}/api/state
 
 ###
 GET {{baseUrl}}/api/events
+
+### 5. Looping accompaniment: load a 4-cell phrase, practice from cell 0.
+POST {{baseUrl}}/api/reset
+
+### 60 sounds cells 0-1; 67 sounds cells 1-2; 64 sounds cells 2-3 (end cell == loop length).
+POST {{baseUrl}}/api/accompaniment/load
+Content-Type: application/json
+
+{
+  "loop_length": 4,
+  "notes": [
+    { "pitch": 60, "start_cell": 0, "end_cell": 2 },
+    { "pitch": 67, "start_cell": 1, "end_cell": 3 },
+    { "pitch": 64, "start_cell": 2, "end_cell": 4 }
+  ]
+}
+
+### Advance one cell at a time (whole cells only; one request max one loop).
+POST {{baseUrl}}/api/accompaniment/advance
+Content-Type: application/json
+
+{ "steps": 1 }
+
+### Advance several cells; each boundary reports its own on/off changes.
+POST {{baseUrl}}/api/accompaniment/advance
+Content-Type: application/json
+
+{ "steps": 3 }
+
+### Query the current absolute cell and loop position.
+GET {{baseUrl}}/api/accompaniment/position
+
+### Jump to any non-negative absolute cell: only the pitch diff is processed,
+### regardless of how many loops are crossed.
+POST {{baseUrl}}/api/accompaniment/jump
+Content-Type: application/json
+
+{ "position": 137 }
+
+### Invalid load (start >= end) returns 422 and keeps the old phrase and cell.
+POST {{baseUrl}}/api/accompaniment/load
+Content-Type: application/json
+
+{
+  "loop_length": 4,
+  "notes": [ { "pitch": 60, "start_cell": 3, "end_cell": 1 } ]
+}
+
+### Same-pitch handoff across a cell (and loop wrap) keeps sounding, zero commands.
+POST {{baseUrl}}/api/accompaniment/load
+Content-Type: application/json
+
+{
+  "loop_length": 4,
+  "notes": [
+    { "pitch": 72, "start_cell": 0, "end_cell": 2 },
+    { "pitch": 72, "start_cell": 2, "end_cell": 4 }
+  ]
+}
+
+###
+POST {{baseUrl}}/api/accompaniment/advance
+Content-Type: application/json
+
+{ "steps": 4 }
+
+### Stop: accompaniment-only pitches fall silent; live keyboard keys stay.
+POST {{baseUrl}}/api/accompaniment/stop
+
+###
+POST {{baseUrl}}/api/accompaniment/start
+
+###
+POST {{baseUrl}}/api/accompaniment/unload
+
+### Accompaniment commands also flow through the gate (withhold then release).
+POST {{baseUrl}}/api/reset
+
+###
+POST {{baseUrl}}/api/gate/hold
+
+###
+POST {{baseUrl}}/api/accompaniment/load
+Content-Type: application/json
+
+{ "loop_length": 2, "notes": [ { "pitch": 60, "start_cell": 0, "end_cell": 2 } ] }
+
+###
+GET {{baseUrl}}/api/gate
+
+###
+POST {{baseUrl}}/api/gate/release
+Content-Type: application/json
+
+{}
+
+### Reconnect snapshot restores both live keys and the accompaniment.
+POST {{baseUrl}}/api/source/disconnect
+
+###
+POST {{baseUrl}}/api/source/reconnect
+Content-Type: application/json
+
+{ "restore": true }

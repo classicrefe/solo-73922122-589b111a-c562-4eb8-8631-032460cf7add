@@ -14,10 +14,11 @@ from .engine import EngineError, engine
 app = FastAPI(
     title="Two-Keyboard MIDI Transpose Drill API",
     description=(
-        "两把 MIDI 键盘共用本地模拟音源：按下时锁定映射音高、同音高引用计数、"
-        "指令暂扣/顺序放行、连接代际隔离与重连快照恢复。"
+        "两把 MIDI 键盘与循环伴奏共用本地模拟音源：按下时锁定映射音高、同音高引用计数、"
+        "指令暂扣/顺序放行、连接代际隔离与重连快照恢复；伴奏按拍格循环，支持整格推进、"
+        "任意绝对拍格跳转（开销与跨越圈数无关）、停止/恢复，且与键盘共用同一套音高占用。"
     ),
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -205,6 +206,16 @@ def root() -> dict[str, Any]:
             "pitches": "GET /api/source/pitches",
             "commands": "GET /api/source/commands",
             "state": "GET /api/state",
+            "accompaniment": {
+                "load": "POST /api/accompaniment/load  {\"loop_length\":4,\"notes\":[{\"pitch\":60,\"start_cell\":0,\"end_cell\":2}]}",
+                "advance": "POST /api/accompaniment/advance  {\"steps\":1}",
+                "jump": "POST /api/accompaniment/jump  {\"position\":137}",
+                "stop": "POST /api/accompaniment/stop",
+                "start": "POST /api/accompaniment/start",
+                "unload": "POST /api/accompaniment/unload",
+                "status": "GET /api/accompaniment",
+                "position": "GET /api/accompaniment/position",
+            },
         },
     }
 
@@ -514,3 +525,176 @@ async def source_history(request: Request) -> dict[str, Any]:
 @app.get("/events", tags=["state"], include_in_schema=False)
 def events() -> dict[str, Any]:
     return engine.list_events()
+
+
+# ---------------------------------------------------------------------------
+# Looping accompaniment
+# ---------------------------------------------------------------------------
+
+
+def _loop_length_value(data: dict[str, Any]) -> Any:
+    return first(
+        data,
+        "loop_length",
+        "loopLength",
+        "steps_per_loop",
+        "stepsPerLoop",
+        "cells_per_loop",
+        "cellsPerLoop",
+        "loop",
+        "bars",
+        "cells",
+        "length",
+    )
+
+
+def _notes_value(data: dict[str, Any]) -> Any:
+    return first(data, "notes", "accomp_notes", "accompNotes", "phrase", "items", "sequence")
+
+
+def do_accomp_load(data: dict[str, Any]) -> dict[str, Any]:
+    return engine.load_accompaniment(_loop_length_value(data), _notes_value(data))
+
+
+def do_accomp_advance(data: dict[str, Any]) -> dict[str, Any]:
+    steps = first(data, "steps", "step", "cells", "count", "advance", "delta", "amount", default=1)
+    return engine.advance_accompaniment(steps)
+
+
+def do_accomp_jump(data: dict[str, Any]) -> dict[str, Any]:
+    position = first(
+        data,
+        "position",
+        "absolute_cell",
+        "absoluteCell",
+        "cell",
+        "target",
+        "target_cell",
+        "targetCell",
+        "to",
+        "beat",
+    )
+    return engine.jump_accompaniment(position)
+
+
+_ACCOMP_TAGS = ["accompaniment"]
+
+
+@app.get("/api/accompaniment", tags=_ACCOMP_TAGS, summary="查询循环伴奏状态与当前绝对拍格")
+@app.get("/api/accomp", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.get("/accompaniment", tags=_ACCOMP_TAGS, include_in_schema=False)
+def accompaniment_status() -> dict[str, Any]:
+    return engine.accompaniment_state()
+
+
+@app.get(
+    "/api/accompaniment/position",
+    tags=_ACCOMP_TAGS,
+    summary="只查当前绝对拍格（0 基，自乐句载入起累计）",
+)
+@app.get("/api/accomp/position", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.get("/accompaniment/position", tags=_ACCOMP_TAGS, include_in_schema=False)
+def accompaniment_position() -> dict[str, Any]:
+    state = engine.accompaniment_state()
+    return {
+        "ok": True,
+        "position": state["position"],
+        "absolute_cell": state["absolute_cell"],
+        "cell_in_loop": state["cell_in_loop"],
+        "loop": state["loop"],
+        "loaded": state["loaded"],
+        "running": state["running"],
+    }
+
+
+@app.post(
+    "/api/accompaniment/load",
+    tags=_ACCOMP_TAGS,
+    summary="载入循环伴奏乐句（拍格数 + 各音音高与圈内起止格），载入后从第 0 格开练",
+    description=(
+        "请求体示例：`{\"loop_length\": 4, \"notes\": [{\"pitch\": 60, "
+        "\"start_cell\": 0, \"end_cell\": 2}, {\"pitch\": 67, "
+        "\"start_cell\": 2, \"end_cell\": 4}]}`。\n\n"
+        "- 拍格 0 基；音在 `start_cell <= 格 < end_cell` 内响，止格可填圈长。\n"
+        "- 任何字段非法都会返回 422，且**保留原乐句和拍格位置**不变。\n"
+        "- 载入成功即从第 0 格合练：第 0 格应响的音立即起音。\n"
+        "- 伴奏与两把键盘共用同一模拟音源和引用计数，只在音高出现/消失时发指令。"
+    ),
+)
+@app.post("/api/accomp/load", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/load", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/api/accompaniment", tags=_ACCOMP_TAGS, include_in_schema=False)
+async def accompaniment_load(request: Request, body: Optional[FlexibleBody] = None) -> dict[str, Any]:
+    return do_accomp_load(await payload(request, body))
+
+
+@app.post(
+    "/api/accompaniment/advance",
+    tags=_ACCOMP_TAGS,
+    summary="按整格推进伴奏（默认 1 格，单次最多一圈），逐格产出起止音指令",
+    description=(
+        "请求体：`{\"steps\": 1}`（也可用 query `?steps=3`）。\n\n"
+        "- `steps` 为正整数且不能超过圈长，否则 422。\n"
+        "- 逐格推进，沿途每个起止边界都会产出指令；跨圈同音、同格交接保持发声不重复发令。\n"
+        "- 伴奏停止或未载入时返回 409。"
+    ),
+)
+@app.post("/api/accomp/advance", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/advance", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/api/accompaniment/step", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/api/accompaniment/next", tags=_ACCOMP_TAGS, include_in_schema=False)
+async def accompaniment_advance(request: Request, body: Optional[FlexibleBody] = None) -> dict[str, Any]:
+    return do_accomp_advance(await payload(request, body))
+
+
+@app.post(
+    "/api/accompaniment/jump",
+    tags=_ACCOMP_TAGS,
+    summary="跳到任意非负绝对拍格：只处理跳转前后应响音高的变化",
+    description=(
+        "请求体：`{\"position\": 137}`。\n\n"
+        "- `position` 为非负整数绝对拍格；负数值返回 422。\n"
+        "- 只比较跳转前后两个位置的应响音高集合，处理量与跨过多少圈无关（O(音数)）。\n"
+        "- 跳转前后都该响的同音继续响，不产生指令；仅新增/消失的音发起止音。"
+    ),
+)
+@app.post("/api/accomp/jump", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/jump", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/api/accompaniment/seek", tags=_ACCOMP_TAGS, include_in_schema=False)
+async def accompaniment_jump(request: Request, body: Optional[FlexibleBody] = None) -> dict[str, Any]:
+    return do_accomp_jump(await payload(request, body))
+
+
+@app.post(
+    "/api/accompaniment/stop",
+    tags=_ACCOMP_TAGS,
+    summary="停止伴奏：仅撤掉伴奏占用，现场键仍占用的音高保留",
+)
+@app.post("/api/accomp/stop", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/stop", tags=_ACCOMP_TAGS, include_in_schema=False)
+def accompaniment_stop() -> dict[str, Any]:
+    return engine.stop_accompaniment()
+
+
+@app.post(
+    "/api/accompaniment/start",
+    tags=_ACCOMP_TAGS,
+    summary="恢复已停止的伴奏：在当前拍格重新补响应响音",
+)
+@app.post("/api/accomp/start", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/start", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/api/accompaniment/resume", tags=_ACCOMP_TAGS, include_in_schema=False)
+def accompaniment_start() -> dict[str, Any]:
+    return engine.start_accompaniment()
+
+
+@app.post(
+    "/api/accompaniment/unload",
+    tags=_ACCOMP_TAGS,
+    summary="卸载伴奏乐句并回到无伴奏状态（现场键音高保留）",
+)
+@app.post("/api/accomp/unload", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.post("/accompaniment/unload", tags=_ACCOMP_TAGS, include_in_schema=False)
+@app.delete("/api/accompaniment", tags=_ACCOMP_TAGS, include_in_schema=False)
+def accompaniment_unload() -> dict[str, Any]:
+    return engine.unload_accompaniment()
