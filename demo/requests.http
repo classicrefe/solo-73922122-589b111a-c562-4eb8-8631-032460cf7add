@@ -1,0 +1,176 @@
+### Two-keyboard MIDI drill — API request demo
+### VS Code / JetBrains HTTP Client: run requests top-to-bottom.
+### The executable assertion version is: python scripts/demo.py
+
+@baseUrl = http://localhost:8000
+
+### 0. Health and reset
+GET {{baseUrl}}/health
+
+###
+POST {{baseUrl}}/api/reset
+
+### 1. Keyboard 1 transposes +2 semitones; C4(60) maps to D4(62)
+PUT {{baseUrl}}/api/keyboards/1/transpose
+Content-Type: application/json
+
+{ "transpose": 2 }
+
+###
+POST {{baseUrl}}/api/keyboards/1/press
+Content-Type: application/json
+
+{ "note": 60, "velocity": 110 }
+
+### Change transpose while 60 is held. The sounding/held pitch stays 62.
+POST {{baseUrl}}/api/transpose
+Content-Type: application/json
+
+{ "keyboard": 1, "semitones": 12 }
+
+###
+GET {{baseUrl}}/api/state
+
+### Release uses the press-time pitch 62.
+POST {{baseUrl}}/api/keyboards/1/release
+Content-Type: application/json
+
+{ "note": 60 }
+
+### 2. Two physical keys map to the same pitch: one on, one off at last release.
+POST {{baseUrl}}/api/reset
+
+###
+POST {{baseUrl}}/api/keyboards/1/transpose
+Content-Type: application/json
+
+{ "transpose": 0 }
+
+###
+POST {{baseUrl}}/api/keyboards/2/transpose
+Content-Type: application/json
+
+{ "transpose": 12 }
+
+###
+POST {{baseUrl}}/api/press
+Content-Type: application/json
+
+{ "keyboard": 1, "note": 60 }
+
+### 48 + 12 = 60; no second note_on command is created.
+POST {{baseUrl}}/api/press
+Content-Type: application/json
+
+{ "keyboard": 2, "note": 48 }
+
+###
+POST {{baseUrl}}/api/release
+Content-Type: application/json
+
+{ "keyboard": 1, "note": 60 }
+
+### Pitch 60 keeps sounding until this final release.
+POST {{baseUrl}}/api/keyboards/2/release
+Content-Type: application/json
+
+{ "note": 48 }
+
+### 3. Arm “hold next”, play several commands, then release in original order.
+POST {{baseUrl}}/api/reset
+
+###
+POST {{baseUrl}}/api/gate/hold-next
+
+###
+POST {{baseUrl}}/api/keyboards/1/press
+Content-Type: application/json
+
+{ "note": 60 }
+
+###
+POST {{baseUrl}}/api/keyboards/1/press
+Content-Type: application/json
+
+{ "note": 64 }
+
+###
+POST {{baseUrl}}/api/keyboards/1/release
+Content-Type: application/json
+
+{ "note": 60 }
+
+###
+POST {{baseUrl}}/api/keyboards/1/release
+Content-Type: application/json
+
+{ "note": 64 }
+
+### Inspect pending commands.
+GET {{baseUrl}}/api/gate
+
+### Manual release; source receives seq 1..4 in order.
+POST {{baseUrl}}/api/gate/release
+Content-Type: application/json
+
+{}
+
+### 4. Disconnect/reconnect fence and snapshot restore.
+POST {{baseUrl}}/api/reset
+
+###
+POST {{baseUrl}}/api/gate/hold-next
+
+### Held old-connection note_on for pitch 60.
+POST {{baseUrl}}/api/keyboards/1/press
+Content-Type: application/json
+
+{ "note": 60 }
+
+###
+POST {{baseUrl}}/api/source/disconnect
+
+### Fresh conn-2 source starts muted, then immediately restores pitch 60.
+POST {{baseUrl}}/api/source/reconnect
+Content-Type: application/json
+
+{ "restore": true }
+
+### New-connection playing can continue while the gate is still holding.
+POST {{baseUrl}}/api/keyboards/1/press
+Content-Type: application/json
+
+{ "note": 64 }
+
+###
+POST {{baseUrl}}/api/keyboards/1/release
+Content-Type: application/json
+
+{ "note": 64 }
+
+### Explicitly try to release only the old conn-1 command; it is rejected.
+POST {{baseUrl}}/api/gate/release
+Content-Type: application/json
+
+{ "connection_id": "conn-1" }
+
+### Release current conn-2 commands; on64/off64 are effective in order.
+POST {{baseUrl}}/api/gate/release
+Content-Type: application/json
+
+{}
+
+### Query actual source pitches and effective start/stop commands.
+GET {{baseUrl}}/api/source/pitches
+
+###
+GET {{baseUrl}}/api/source/commands
+
+### Include held/rejected/superseded commands for audit.
+GET {{baseUrl}}/api/source/commands?all=true
+
+### Full state and event log.
+GET {{baseUrl}}/api/state
+
+###
+GET {{baseUrl}}/api/events
